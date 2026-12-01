@@ -28,7 +28,7 @@ const Header = ({ sidebarOpen, onToggleSidebar }) => {
   const [schoolLogo, setSchoolLogo] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
-  const academicYears = ["2025-2026", "2026-2027"];
+  const academicYears = ["2025-2026", "2026-2027", "2027-2028"];
 
   useEffect(() => {
     if (!selectedYear) setSelectedYear(getCurrentAcademicYear());

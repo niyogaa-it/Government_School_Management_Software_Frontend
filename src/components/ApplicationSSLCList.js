@@ -326,11 +326,9 @@ const ApplicationSSLCList = () => {
     try {
       let response;
       const schoolId = isSuperAdmin ? (selectedSchool === "all" ? null : selectedSchool) : user?.school?.id;
-      if (schoolId) {
-        response = await axios.get(`${process.env.REACT_APP_API_URL}/applicationsslc/getApplicationsslcsBySchool/${schoolId}`);
-      } else {
-        response = await axios.get(`${process.env.REACT_APP_API_URL}/applicationsslc/getAllApplicationsslc`);
-      }
+      response = await axios.get(`${process.env.REACT_APP_API_URL}/applicationsslc/getApplicationsslcList`, {
+        params: { school_id: schoolId || undefined, year: selectedYear || undefined },
+      });
       let data = (response.data.applicationsslcs || []);
       if (selectedYear) data = data.filter(app => app.academicYear === selectedYear);
       const formatted = data
@@ -359,11 +357,12 @@ const ApplicationSSLCList = () => {
   };
 
   const calculateProgress = (application) => {
+    if (application.progress !== undefined) return application.progress;
     const fieldsByStep = [
       ["academicYear", "school_id", "aadharNumber"],
-      ["name", "gender", "grade_id", "dob", "age", "mobileNumber", "nationality", "state", "motherTongue", "hometown", "religion", "community"],
+      ["name", "gender", "grade_id", "dob", "age", "mobileNumber", "medium", "nationality", "state", "motherTongue", "hometown", "religion", "community"],
       ["fatherName", "motherName", "fatherOccupation", "motherOccupation", "fatherIncome", "motherIncome", "address", "pincode"],
-      ["tceslc", "medium"],
+      ["tceslc"],
       ["bankName", "branchName", "accountNumber", "ifsccode"]
     ];
     let completedSteps = 0;
@@ -697,9 +696,22 @@ const ApplicationSSLCList = () => {
   };
 
   // ── Excel Download ────────────────────────────────────────────────────────
-  const handleDownloadExcel = () => {
+  const fetchFullMapForExport = async () => {
+    const sId = isSuperAdmin ? (selectedSchool === "all" ? null : selectedSchool) : user?.school?.id;
+    const url = sId
+      ? `${process.env.REACT_APP_API_URL}/applicationsslc/getApplicationsslcsBySchool/${sId}`
+      : `${process.env.REACT_APP_API_URL}/applicationsslc/getAllApplicationsslc`;
+    const res = await axios.get(url);
+    const map = {};
+    (res.data.applicationsslcs || []).forEach(a => { map[a.id] = a; });
+    return map;
+  };
+
+  const handleDownloadExcel = async () => {
     if (filteredApps.length === 0) { message.warning("No data to export."); return; }
-    const rows = filteredApps.map((a, i) => ({
+    const fullMap = await fetchFullMapForExport();
+    const exportApps = filteredApps.map(l => fullMap[l.id] || l);
+    const rows = exportApps.map((a, i) => ({
       "S.No": i + 1,
       "Application Number": a.applicationNumber || "",
       "School": a.School?.name || "",

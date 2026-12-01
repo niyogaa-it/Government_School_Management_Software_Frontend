@@ -1,19 +1,21 @@
 /**
- * RaiseStudentDemand.js  (v2)
+ * RaiseStudentDemand.js  (v3)
  *
- * Full workflow:
- *  1. Admin picks School / Academic Year / Course
- *  2. Admin picks Grade → Section → Medium → Student Type
- *  3. System fetches matching Annual Fee Structure → shows fee items with checkboxes
- *  4. System fetches matching active students → shows student list with checkboxes
- *  5. Admin selects students (individual or select-all)
- *  6. Click "Raise Demand" → POST /studentFeeDemand/raiseBulk (or raiseForStudent for single)
+ * Change in v3:
+ *  - "Already raised" is now tracked per  type + description  (not type only).
+ *    So "Management - Uniform Fee / Uniform Coat" and
+ *    "Management - Uniform Fee / Full Set" are independent fee items.
+ *  - A fee item that is already raised for a student is greyed out / skipped
+ *    for that academic year.
  *
- * Individual mode: search by admission number → find one student → pick fee items → save.
- * Bulk mode: filter grid → student list → select subset → raise.
+ * REQUIRES backend change:
+ *  GET /studentFeeDemand/raisedTypes  must also return
+ *     raised_items: [{ type: "...", description: "..." }, ...]
+ *  POST /studentFeeDemand/raiseForStudent duplicate (409) check must compare
+ *     student + academic_year + type + description.
  */
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import axios from "axios";
 import Layout from "./Layout";
 import { useNavigate } from "react-router-dom";
@@ -24,7 +26,6 @@ import {
   CloseCircleOutlined,
   ExclamationCircleOutlined,
   SearchOutlined,
-  TeamOutlined,
   FilterOutlined,
   RiseOutlined,
 } from "@ant-design/icons";
@@ -33,139 +34,158 @@ const BASE = process.env.REACT_APP_API_URL;
 
 /* ─── Design tokens — matches FeeCollectionList ──────────────────────────── */
 const C = {
-  primary:      "#1d2a4d",
-  accent:       "#4f8ef7",
-  accentLight:  "#e8f0fe",
-  accentDark:   "#1e40af",
-  success:      "#22c55e",
+  primary: "#1d2a4d",
+  accent: "#4f8ef7",
+  accentLight: "#e8f0fe",
+  accentDark: "#1e40af",
+  success: "#22c55e",
   successLight: "#dcfce7",
-  danger:       "#ef4444",
-  dangerLight:  "#fee2e2",
-  warning:      "#f59e0b",
+  danger: "#ef4444",
+  dangerLight: "#fee2e2",
+  warning: "#f59e0b",
   warningLight: "#fef3c7",
-  border:       "#d1dae8",
-  bg:           "#f4f6fb",
-  card:         "#ffffff",
-  text:         "#1d2a4d",
-  muted:        "#6b7a99",
-  tableHead:    "#1d2a4d",
-  tableOdd:     "#ffffff",
-  tableEven:    "#f4f6fb",
+  border: "#d1dae8",
+  bg: "#f4f6fb",
+  card: "#ffffff",
+  text: "#1d2a4d",
+  muted: "#6b7a99",
+  tableHead: "#1d2a4d",
+  tableOdd: "#ffffff",
+  tableEven: "#f4f6fb",
 };
-const FF  = "'Segoe UI', system-ui, sans-serif";
-const FS  = "13px";
+const FF = "'Segoe UI', system-ui, sans-serif";
+const FS = "13px";
 
-/* ─── Shared style helpers ───────────────────────────────────────────────────── */
+/* ─── Shared style helpers ───────────────────────────────────────────────── */
 const inputStyle = {
-  width: "100%", padding: "8px 11px",
-  border: `1.5px solid ${C.border}`, borderRadius: 7,
-  fontSize: FS, color: C.text, background: "#fff",
-  outline: "none", boxSizing: "border-box", fontFamily: FF,
+  width: "100%",
+  padding: "8px 11px",
+  border: `1.5px solid ${C.border}`,
+  borderRadius: 7,
+  fontSize: FS,
+  color: C.text,
+  background: "#fff",
+  outline: "none",
+  boxSizing: "border-box",
+  fontFamily: FF,
 };
-const selectStyle = { ...inputStyle };
-const labelStyle  = {
-  display: "block", fontSize: 11, fontWeight: 700,
-  color: C.muted, marginBottom: 5,
-  textTransform: "uppercase", letterSpacing: "0.05em",
+const labelStyle = {
+  display: "block",
+  fontSize: 11,
+  fontWeight: 700,
+  color: C.muted,
+  marginBottom: 5,
+  textTransform: "uppercase",
+  letterSpacing: "0.05em",
 };
 const cardStyle = {
-  background: C.card, border: `1px solid ${C.border}`,
-  borderRadius: 12, padding: "20px 24px", marginBottom: 20,
+  background: C.card,
+  border: `1px solid ${C.border}`,
+  borderRadius: 12,
+  padding: "20px 24px",
+  marginBottom: 20,
   boxShadow: "0 1px 6px rgba(0,0,0,0.05)",
 };
 const sectionTitleStyle = {
-  fontSize: 12, fontWeight: 700, color: C.primary,
-  textTransform: "uppercase", letterSpacing: "0.07em",
-  marginBottom: 16, paddingBottom: 10,
+  fontSize: 12,
+  fontWeight: 700,
+  color: C.primary,
+  textTransform: "uppercase",
+  letterSpacing: "0.07em",
+  marginBottom: 16,
+  paddingBottom: 10,
   borderBottom: `2px solid ${C.accentLight}`,
 };
-const btnPrimary = {
-  padding: "9px 22px", background: C.accent, color: "#fff",
-  border: "none", borderRadius: 7, fontWeight: 700,
-  fontSize: 14, cursor: "pointer", transition: "all 0.15s", fontFamily: FF,
-};
 const btnSecondary = {
-  padding: "9px 20px", background: C.bg, color: C.primary,
-  border: `1.5px solid ${C.border}`, borderRadius: 7,
-  fontWeight: 600, fontSize: 13, cursor: "pointer", fontFamily: FF,
+  padding: "9px 20px",
+  background: C.bg,
+  color: C.primary,
+  border: `1.5px solid ${C.border}`,
+  borderRadius: 7,
+  fontWeight: 600,
+  fontSize: 13,
+  cursor: "pointer",
+  fontFamily: FF,
 };
-const badgeStyle = (color, bg) => ({
-  display: "inline-block", padding: "2px 9px", borderRadius: 20,
-  fontSize: 11, fontWeight: 700, color, background: bg,
-});
 
-/* ─── Static options ─────────────────────────────────────────────────────────── */
-const COURSE_OPTIONS       = ["SSLC", "HSC"];
-const MEDIUM_OPTIONS       = ["Tamil", "English"];
+/* ─── Static options ─────────────────────────────────────────────────────── */
+const COURSE_OPTIONS = ["SSLC", "HSC"];
+const MEDIUM_OPTIONS = ["Tamil", "English"];
 const STUDENT_TYPE_OPTIONS = ["new", "old"];
 
 const { Option } = Select;
+
+/* ─── Unique key for one fee item = type + description ───────────────────── */
+const feeKey = (type, description) =>
+  `${(type || "").trim().toLowerCase()}|${(description || type || "")
+    .trim()
+    .toLowerCase()}`;
 
 /* ════════════════════════════════════════════════════════════════════════════ */
 export default function RaiseStudentDemand() {
   const navigate = useNavigate();
   const { selectedSchool, selectedYear } = useFilter();
-  const user     = JSON.parse(localStorage.getItem("user") || "{}");
-  const rawRole  = (user?.roleName || "").toLowerCase().replace(/\s+/g, "");
-  const isAdmin  = rawRole === "superadmin";
+  const user = JSON.parse(localStorage.getItem("user") || "{}");
+  const rawRole = (user?.roleName || "").toLowerCase().replace(/\s+/g, "");
+  const isAdmin = rawRole === "superadmin";
 
   const schoolId = isAdmin
-    ? (selectedSchool && selectedSchool !== "all" ? String(selectedSchool) : null)
+    ? selectedSchool && selectedSchool !== "all"
+      ? String(selectedSchool)
+      : null
     : String(user?.school?.id || "");
 
   const academicYear = selectedYear || "2025-2026";
 
-  /* ── always bulk mode — individual option removed ── */
   const [course, setCourse] = useState("SSLC");
 
   /* ── filter dropdowns ── */
-  const [gradeOptions,        setGradeOptions]        = useState([]);
-  const [selectedGradeId,     setSelectedGradeId]     = useState("");
-  const [sectionOptions,      setSectionOptions]      = useState([]);
-  const [selectedSectionId,   setSelectedSectionId]   = useState("");
-  const [selectedMedium,      setSelectedMedium]      = useState("");
+  const [gradeOptions, setGradeOptions] = useState([]);
+  const [selectedGradeId, setSelectedGradeId] = useState("");
+  const [sectionOptions, setSectionOptions] = useState([]);
+  const [selectedSectionId, setSelectedSectionId] = useState("");
+  const [selectedMedium, setSelectedMedium] = useState("");
   const [selectedStudentType, setSelectedStudentType] = useState("");
-  const [admissionFilter,     setAdmissionFilter]     = useState(""); // admission number search
+  const [admissionFilter, setAdmissionFilter] = useState("");
 
   /* ── fee structure ── */
   const [templateFeeItems, setTemplateFeeItems] = useState([]);
-  const [checkedFees,      setCheckedFees]      = useState({}); // index → bool
-  const [feeLoading,       setFeeLoading]       = useState(false);
+  const [checkedFees, setCheckedFees] = useState({}); // index → bool
+  const [feeLoading, setFeeLoading] = useState(false);
 
-  /* ── student list (bulk) ── */
-  const [studentList,    setStudentList]    = useState([]);
-  const [selectedStdIds, setSelectedStdIds] = useState(new Set()); // admissionNumber set
-  const [studLoading,    setStudLoading]    = useState(false);
-  const [studError,      setStudError]      = useState("");
+  /* ── student list ── */
+  const [studentList, setStudentList] = useState([]);
+  const [selectedStdIds, setSelectedStdIds] = useState(new Set());
+  const [studLoading, setStudLoading] = useState(false);
+  const [studError, setStudError] = useState("");
   const [existingDemandAdmNums, setExistingDemandAdmNums] = useState(new Set());
-  // Map of admissionNumber -> Set of already-raised fee type strings (lowercase)
+  // admissionNumber -> Set of already-raised fee keys ("type|description", lowercase)
   const [raisedFeeTypesMap, setRaisedFeeTypesMap] = useState({});
 
   /* ── submission ── */
-  const [saving,    setSaving]    = useState(false);
-  const [resultMsg, setResultMsg] = useState(null);
+  const [saving, setSaving] = useState(false);
 
   /* ── antd notification ── */
   const [notifApi, notifContextHolder] = notification.useNotification();
 
-  /* ─── derived helpers ─────────────────────────────────────────────────────── */
-  const selectedGradeLabel = gradeOptions.find(
-    (g) => g.id === parseInt(selectedGradeId)
-  )?.grade || "";
+  /* ─── derived helpers ─────────────────────────────────────────────────── */
+  const selectedGradeLabel =
+    gradeOptions.find((g) => g.id === parseInt(selectedGradeId))?.grade || "";
 
-  const selectedSectionLabel = sectionOptions.find(
-    (s) => s.id === parseInt(selectedSectionId)
-  )?.sectionName || "";
+  const selectedSectionLabel =
+    sectionOptions.find((s) => s.id === parseInt(selectedSectionId))
+      ?.sectionName || "";
 
-  /* Filter grades by course */
   const filteredGradeOptions = gradeOptions.filter((g) => {
     const gn = g.grade?.trim().toUpperCase();
-    if (course === "HSC")  return gn === "XI" || gn === "XII" || gn === "11" || gn === "12";
-    if (course === "SSLC") return gn !== "XI" && gn !== "XII" && gn !== "11" && gn !== "12";
+    if (course === "HSC")
+      return gn === "XI" || gn === "XII" || gn === "11" || gn === "12";
+    if (course === "SSLC")
+      return gn !== "XI" && gn !== "XII" && gn !== "11" && gn !== "12";
     return true;
   });
 
-  /* ─── Load grades ────────────────────────────────────────────────────────── */
+  /* ─── Load grades ─────────────────────────────────────────────────────── */
   useEffect(() => {
     if (!schoolId || !academicYear) return;
     axios
@@ -174,7 +194,7 @@ export default function RaiseStudentDemand() {
       .catch(() => setGradeOptions([]));
   }, [schoolId, academicYear]);
 
-  /* Reset grade when course changes */
+  /* Reset when course changes */
   useEffect(() => {
     setSelectedGradeId("");
     setSelectedSectionId("");
@@ -184,7 +204,7 @@ export default function RaiseStudentDemand() {
     setCheckedFees({});
   }, [course]);
 
-  /* ─── Load sections when grade changes ───────────────────────────────────── */
+  /* ─── Load sections when grade changes ────────────────────────────────── */
   useEffect(() => {
     if (!schoolId || !selectedGradeId) {
       setSectionOptions([]);
@@ -192,42 +212,77 @@ export default function RaiseStudentDemand() {
       return;
     }
     axios
-      .get(`${BASE}/section/getSectionsBySchoolAndGrade/${schoolId}/${selectedGradeId}`)
+      .get(
+        `${BASE}/section/getSectionsBySchoolAndGrade/${schoolId}/${selectedGradeId}`,
+      )
       .then((r) => setSectionOptions(r.data.sections || []))
       .catch(() => setSectionOptions([]));
   }, [schoolId, selectedGradeId]);
 
-  /* ─── Load fee structure template ────────────────────────────────────────── */
+  /* ─── Grade equivalence (XI == 11, XII == 12) ─────────────────────────── */
+  const GRADE_ALIASES = {
+    xi: ["xi", "11"],
+    "11": ["xi", "11"],
+    xii: ["xii", "12"],
+    "12": ["xii", "12"],
+  };
+  const gradesMatch = (a, b) => {
+    const na = (a || "").trim().toLowerCase();
+    const nb = (b || "").trim().toLowerCase();
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const aliasesForA = GRADE_ALIASES[na] || [na];
+    return aliasesForA.includes(nb);
+  };
+
+  const deriveCourse = (gradeLabel = "") =>
+    ["xi", "xii", "11", "12"].includes((gradeLabel || "").trim().toLowerCase())
+      ? "HSC"
+      : "SSLC";
+
+  /* ─── Load fee structure template ─────────────────────────────────────── */
   const fetchFeeStructure = useCallback(
     (gradeLabel, mediumVal, studentTypeVal) => {
       if (!schoolId || !academicYear) return;
 
       setFeeLoading(true);
       const params = new URLSearchParams();
-      if (course)         params.set("course",       course);
-      if (gradeLabel)     params.set("grade",        gradeLabel);
-      if (mediumVal)      params.set("medium",       mediumVal);
+      if (course) params.set("course", course);
+      if (gradeLabel) params.set("grade", gradeLabel);
+      if (mediumVal) params.set("medium", mediumVal);
       if (studentTypeVal) params.set("student_type", studentTypeVal);
 
       axios
-        .get(`${BASE}/raiseFeeDemand/getBySchoolAndYear/${schoolId}/${academicYear}?${params}`)
+        .get(
+          `${BASE}/raiseFeeDemand/getBySchoolAndYear/${schoolId}/${academicYear}?${params}`,
+        )
         .then((r) => {
           const allItems = r.data.feeDetails || [];
           const norm = (v) => (v || "").toString().trim().toLowerCase();
 
-          /* client-side strict filter */
+          const expectedCourse = gradeLabel ? deriveCourse(gradeLabel) : course;
           const items = allItems.filter((f) => {
             if (norm(String(f.school_id)) !== norm(schoolId)) return false;
-            if (f.course && norm(f.course) !== norm(course))  return false;
-            if (gradeLabel && norm(f.grade) !== norm(gradeLabel)) return false;
-            if (mediumVal  && f.medium && norm(f.medium) !== norm(mediumVal)) return false;
-            if (studentTypeVal && f.studentType && norm(f.studentType) !== norm(studentTypeVal)) return false;
+            if (expectedCourse && norm(expectedCourse) !== norm(course))
+              return false;
+            if (gradeLabel && f.grade && !gradesMatch(f.grade, gradeLabel))
+              return false;
+            if (mediumVal && f.medium && norm(f.medium) !== norm(mediumVal))
+              return false;
+            if (
+              studentTypeVal &&
+              f.studentType &&
+              norm(f.studentType) !== norm(studentTypeVal)
+            )
+              return false;
             return true;
           });
 
           setTemplateFeeItems(items);
           const init = {};
-          items.forEach((_, i) => { init[i] = true; });
+          items.forEach((_, i) => {
+            init[i] = true;
+          });
           setCheckedFees(init);
         })
         .catch(() => {
@@ -236,10 +291,9 @@ export default function RaiseStudentDemand() {
         })
         .finally(() => setFeeLoading(false));
     },
-    [schoolId, academicYear, course]
+    [schoolId, academicYear, course],
   );
 
-  /* Trigger fee structure load */
   useEffect(() => {
     if (!selectedGradeLabel) {
       setTemplateFeeItems([]);
@@ -247,9 +301,14 @@ export default function RaiseStudentDemand() {
       return;
     }
     fetchFeeStructure(selectedGradeLabel, selectedMedium, selectedStudentType);
-  }, [selectedGradeLabel, selectedMedium, selectedStudentType, fetchFeeStructure]);
+  }, [
+    selectedGradeLabel,
+    selectedMedium,
+    selectedStudentType,
+    fetchFeeStructure,
+  ]);
 
-  /* ─── Load student list for BULK mode ────────────────────────────────────── */
+  /* ─── Load student list ───────────────────────────────────────────────── */
   const fetchStudents = useCallback(async () => {
     if (!schoolId || !academicYear || !selectedGradeLabel) return;
 
@@ -265,24 +324,29 @@ export default function RaiseStudentDemand() {
 
       if (course === "HSC") {
         const r = await axios.get(
-          `${BASE}/studenthsc/getStudenthscsBySchool/${schoolId}`
+          `${BASE}/studenthsc/getStudenthscsBySchool/${schoolId}`,
         );
         raw = (r.data.studenthscs || []).filter(
-          (s) => s.academicYear === academicYear && s.status !== "DELETED" && s.status !== "Removed"
+          (s) =>
+            s.academicYear === academicYear &&
+            s.status !== "DELETED" &&
+            s.status !== "Removed",
         );
       } else {
         const r = await axios.get(
-          `${BASE}/studentsslc/getStudentsslcsBySchoolAndYear/${schoolId}/${academicYear}`
+          `${BASE}/studentsslc/getStudentsslcsBySchoolAndYear/${schoolId}/${academicYear}`,
         );
         raw = (r.data.studentsslcs || r.data.students || []).filter(
-          (s) => s.status !== "Removed" && s.status !== "Withdrawn" && s.status !== "TC Issued"
+          (s) =>
+            s.status !== "Removed" &&
+            s.status !== "Withdrawn" &&
+            s.status !== "TC Issued",
         );
       }
 
-      /* Normalise Grade / Section */
       const normalised = raw.map((s) => ({
         ...s,
-        Grade:   s.Grade   || { grade: "N/A" },
+        Grade: s.Grade || { grade: "N/A" },
         Section: s.Section || { sectionName: "N/A" },
       }));
 
@@ -290,64 +354,77 @@ export default function RaiseStudentDemand() {
 
       const filtered = normalised.filter((s) => {
         if (norm(s.Grade?.grade) !== norm(selectedGradeLabel)) return false;
-        if (selectedSectionLabel && norm(s.Section?.sectionName) !== norm(selectedSectionLabel)) return false;
+        if (
+          selectedSectionLabel &&
+          norm(s.Section?.sectionName) !== norm(selectedSectionLabel)
+        )
+          return false;
         if (selectedMedium) {
           const stuMedium = s.medium || s.preferredmedium || "";
           if (norm(stuMedium) !== norm(selectedMedium)) return false;
         }
-        if (selectedStudentType && norm(s.studentType) !== norm(selectedStudentType)) return false;
+        if (
+          selectedStudentType &&
+          norm(s.studentType) !== norm(selectedStudentType)
+        )
+          return false;
         return true;
       });
 
-      /* Fetch existing demands to detect already-raised students */
+      /* Existing demands → admission numbers that have any demand */
       let raisedSet = new Set();
       try {
         const params = new URLSearchParams({
-          school_id:     schoolId,
+          school_id: schoolId,
           academic_year: academicYear,
         });
-        if (course)              params.set("course",  course);
-        if (selectedGradeLabel)  params.set("grade",   selectedGradeLabel);
+        if (course) params.set("course", course);
+        if (selectedGradeLabel) params.set("grade", selectedGradeLabel);
         if (selectedSectionLabel) params.set("section", selectedSectionLabel);
 
         const dr = await axios.get(`${BASE}/studentFeeDemand/list?${params}`);
         const demands = dr.data.data || [];
         demands.forEach((d) => {
-          const admNum = d.admission_number || d.admissionNumber || d.admNo || d.adm_no;
+          const admNum =
+            d.admission_number || d.admissionNumber || d.admNo || d.adm_no;
           if (admNum) raisedSet.add(String(admNum).trim());
         });
-      } catch { /* ignore — proceed without demand info */ }
+      } catch {
+        /* ignore */
+      }
 
       setExistingDemandAdmNums(raisedSet);
 
-      /* Fetch per-student raised fee types so we can show which items are already raised */
+      /* Per-student raised fee items → keyed by type + description */
       const typesMap = {};
       await Promise.all(
         filtered.map(async (s) => {
           try {
             const tr = await axios.get(`${BASE}/studentFeeDemand/raisedTypes`, {
               params: {
-                school_id:        schoolId,
-                academic_year:    academicYear,
+                school_id: schoolId,
+                academic_year: academicYear,
                 admission_number: s.admissionNumber,
               },
             });
-            typesMap[s.admissionNumber] = new Set(tr.data.raised_types || []);
-          } catch { typesMap[s.admissionNumber] = new Set(); }
-        })
+            // backend returns "type|description" keys (lowercase, trimmed)
+            typesMap[s.admissionNumber] = new Set(tr.data.raised_keys || []);
+          } catch {
+            typesMap[s.admissionNumber] = new Set();
+          }
+        }),
       );
       setRaisedFeeTypesMap(typesMap);
 
       setStudentList(filtered);
 
-      /* Pre-select only students who don't already have a demand raised.
-         Already-raised students must NOT be counted as selected, since the
-         UI shows them as locked (green check) rather than a checkbox. */
-      setSelectedStdIds(new Set(
-        filtered
-          .filter((s) => !raisedSet.has(String(s.admissionNumber).trim()))
-          .map((s) => s.admissionNumber)
-      ));
+      setSelectedStdIds(
+        new Set(
+          filtered
+            .filter((s) => !raisedSet.has(String(s.admissionNumber).trim()))
+            .map((s) => s.admissionNumber),
+        ),
+      );
 
       if (filtered.length === 0) {
         setStudError("No active students found for the selected filters.");
@@ -359,39 +436,102 @@ export default function RaiseStudentDemand() {
       setStudLoading(false);
     }
   }, [
-    schoolId, academicYear, course,
-    selectedGradeLabel, selectedSectionLabel,
-    selectedMedium, selectedStudentType,
+    schoolId,
+    academicYear,
+    course,
+    selectedGradeLabel,
+    selectedSectionLabel,
+    selectedMedium,
+    selectedStudentType,
   ]);
 
-  /* ─── Fee item helpers ────────────────────────────────────────────────────── */
-  const toggleFee = (i) =>
-    setCheckedFees((prev) => ({ ...prev, [i]: !prev[i] }));
+  /* Students currently shown in the table (after the admission/name filter) */
+  const visibleStudents = admissionFilter.trim()
+    ? studentList.filter(
+        (s) =>
+          s.admissionNumber
+            ?.toLowerCase()
+            .includes(admissionFilter.trim().toLowerCase()) ||
+          s.name?.toLowerCase().includes(admissionFilter.trim().toLowerCase()),
+      )
+    : studentList;
 
-  const selectAllFees = () => {
-    const init = {};
-    templateFeeItems.forEach((_, i) => { init[i] = true; });
-    setCheckedFees(init);
+  /* ─── Is this exact fee item (type + description) raised for ALL shown students? ── */
+  const isFeeItemRaisedForAll = (type, description) => {
+    if (!type || visibleStudents.length === 0) return false;
+    const key = feeKey(type, description);
+    return visibleStudents.every((s) =>
+      (raisedFeeTypesMap[s.admissionNumber] || new Set()).has(key),
+    );
   };
 
-  const clearAllFees = () => {
-    const init = {};
-    templateFeeItems.forEach((_, i) => { init[i] = false; });
-    setCheckedFees(init);
+  /* ─── Fee item helpers ────────────────────────────────────────────────── */
+  /* Group items with same type + description + amount (they differ only by
+     Student Type / Medium) so the admin sees ONE checkbox for them. Items
+     with a different description stay as separate cards. */
+  const feeItemGroups = useMemo(() => {
+    const groups = [];
+    const indexByKey = new Map();
+    templateFeeItems.forEach((f, i) => {
+      const key = [
+        (f.type || "").trim().toLowerCase(),
+        (f.description || f.type || "").trim().toLowerCase(),
+        parseFloat(f.amount || 0),
+      ].join("|");
+      if (indexByKey.has(key)) {
+        groups[indexByKey.get(key)].indices.push(i);
+      } else {
+        indexByKey.set(key, groups.length);
+        groups.push({ ...f, indices: [i] });
+      }
+    });
+    return groups;
+  }, [templateFeeItems]);
+
+  const toggleFeeGroup = (indices) => {
+    setCheckedFees((prev) => {
+      const currentlyChecked = indices.every((i) => prev[i]);
+      const next = { ...prev };
+      indices.forEach((i) => {
+        next[i] = !currentlyChecked;
+      });
+      return next;
+    });
   };
 
-  const getSelectedFeeItems = () =>
-    templateFeeItems
-      .filter((_, i) => checkedFees[i])
+  const buildFeeItems = (skipRaisedForAll) => {
+    const raw = templateFeeItems
+      .filter(
+        (f, i) =>
+          checkedFees[i] &&
+          (!skipRaisedForAll || !isFeeItemRaisedForAll(f.type, f.description)),
+      )
       .map((f) => ({
-        type:        f.type,
+        type: f.type,
         description: f.description || f.type,
-        amount:      parseFloat(f.amount || 0),
+        amount: parseFloat(f.amount || 0),
       }));
+    const seen = new Set();
+    return raw.filter((f) => {
+      const key = `${f.type}|${f.description}|${f.amount}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
 
-  const selectedFeeTotal = getSelectedFeeItems().reduce((s, f) => s + f.amount, 0);
+  // every ticked fee item (used for submit + per-student checks; the per-student
+  // filter in handleSubmit removes items already raised for that student)
+  const getCheckedFeeItems = () => buildFeeItems(false);
+  // ticked items that are still raisable for at least one shown student (total)
+  const getSelectedFeeItems = () => buildFeeItems(true);
 
-  /* ─── Student selection helpers ───────────────────────────────────────────── */
+  const selectedFeeTotal = getSelectedFeeItems().reduce(
+    (s, f) => s + f.amount,
+    0,
+  );
+
+  /* ─── Student selection helpers ───────────────────────────────────────── */
   const toggleStudent = (admNum) => {
     setSelectedStdIds((prev) => {
       const next = new Set(prev);
@@ -400,46 +540,44 @@ export default function RaiseStudentDemand() {
     });
   };
 
-  /**
-   * A student is eligible to be selected if at least one of the currently
-   * checked fee items has NOT yet been raised for them.
-   * Falls back to "no demands at all" when no fee items are checked yet.
-   */
+  /* Eligible if at least one checked fee item (type + description) is not yet
+     raised for this student. */
   const isStudentEligible = (s) => {
     const admNum = String(s.admissionNumber || "").trim();
-    const studentRaisedTypes = raisedFeeTypesMap[admNum] || new Set();
-    const selectedFeeItems = getSelectedFeeItems();
-    // If no fee items are selected yet, use the old broad check so the list
-    // still renders normally before the admin picks fees.
+    const studentRaised = raisedFeeTypesMap[s.admissionNumber] || new Set();
+    const selectedFeeItems = getCheckedFeeItems();
     if (selectedFeeItems.length === 0) {
       return !existingDemandAdmNums.has(admNum);
     }
-    // Eligible if at least one selected fee type is not yet raised for this student.
     return selectedFeeItems.some(
-      (f) => !studentRaisedTypes.has((f.type || "").trim().toLowerCase())
+      (f) => !studentRaised.has(feeKey(f.type, f.description)),
     );
   };
 
   const selectAllStudents = () =>
-    setSelectedStdIds(new Set(
-      studentList
-        .filter((s) => isStudentEligible(s))
-        .map((s) => s.admissionNumber)
-    ));
+    setSelectedStdIds(
+      new Set(
+        studentList
+          .filter((s) => isStudentEligible(s))
+          .map((s) => s.admissionNumber),
+      ),
+    );
 
   const clearAllStudents = () => setSelectedStdIds(new Set());
 
   const eligibleStudents = studentList.filter((s) => isStudentEligible(s));
   const allStudentsSelected =
-    eligibleStudents.length > 0 && selectedStdIds.size === eligibleStudents.length;
+    eligibleStudents.length > 0 &&
+    selectedStdIds.size === eligibleStudents.length;
 
-  /* ─── Submit ──────────────────────────────────────────────────────────────── */
+  /* ─── Submit ──────────────────────────────────────────────────────────── */
   const handleSubmit = async () => {
-    const feeItems = getSelectedFeeItems();
+    const feeItems = getCheckedFeeItems();
     if (!feeItems.length) {
       notifApi.warning({
         message: "No Fee Item Selected",
-        description: "Please select at least one fee item before raising a demand.",
+        description:
+          "Please select at least one fee item before raising a demand.",
         icon: <ExclamationCircleOutlined style={{ color: "#faad14" }} />,
         placement: "topRight",
         duration: 4,
@@ -447,7 +585,9 @@ export default function RaiseStudentDemand() {
       return;
     }
 
-    const selected = studentList.filter((s) => selectedStdIds.has(s.admissionNumber));
+    const selected = studentList.filter((s) =>
+      selectedStdIds.has(s.admissionNumber),
+    );
     if (!selected.length) {
       notifApi.warning({
         message: "No Students Selected",
@@ -471,71 +611,77 @@ export default function RaiseStudentDemand() {
         }
       };
 
-        let created = 0, skipped = 0, failed = 0;
-        for (const s of selected) {
-          // Filter out fee items already raised for THIS specific student
-          const studentRaisedTypes = raisedFeeTypesMap[s.admissionNumber] || new Set();
-          const newFeeItems = feeItems.filter(
-            (f) => !studentRaisedTypes.has((f.type || "").trim().toLowerCase())
-          );
+      let created = 0,
+        skipped = 0,
+        failed = 0;
+      for (const s of selected) {
+        // Only fee items (type + description) NOT already raised for THIS student
+        const studentRaised = raisedFeeTypesMap[s.admissionNumber] || new Set();
+        const newFeeItems = feeItems.filter(
+          (f) => !studentRaised.has(feeKey(f.type, f.description)),
+        );
 
-          // If all chosen fee items are already raised for this student, count as skipped
-          if (newFeeItems.length === 0) {
-            skipped++;
-            continue;
-          }
-
-          const payload = {
-            school_id:        schoolId,
-            academic_year:    academicYear,
-            admission_number: s.admissionNumber,
-            emis_number:      String(s.emisNum || ""),
-            student_name:     s.name,
-            grade:            s.Grade?.grade || selectedGradeLabel,
-            section:          s.Section?.sectionName || selectedSectionLabel,
-            course,
-            medium:           s.medium || s.preferredmedium || selectedMedium,
-            student_type:     s.studentType || selectedStudentType,
-            fee_items:        newFeeItems, // only un-raised fee items for this student
-          };
-          const result = await raiseOne(payload);
-          if (result === "created") created++;
-          else if (result === "skipped") skipped++;
-          else failed++;
+        if (newFeeItems.length === 0) {
+          skipped++;
+          continue;
         }
 
-        if (created > 0) {
-          const desc = [
-            `${created} demand(s) raised successfully.`,
-            skipped > 0 ? `${skipped} skipped (duplicate fee types).` : "",
-            failed  > 0 ? `${failed} failed.` : "",
-          ].filter(Boolean).join(" ");
+        const payload = {
+          school_id: schoolId,
+          academic_year: academicYear,
+          admission_number: s.admissionNumber,
+          emis_number: String(s.emisNum || ""),
+          student_name: s.name,
+          grade: s.Grade?.grade || selectedGradeLabel,
+          section: s.Section?.sectionName || selectedSectionLabel,
+          course,
+          medium: s.medium || s.preferredmedium || selectedMedium,
+          student_type: (s.studentType || selectedStudentType || "")
+            .trim()
+            .toLowerCase(),
+          fee_items: newFeeItems,
+        };
 
-          notifApi.success({
-            message: "Demands Raised Successfully!",
-            description: desc,
-            icon: <CheckCircleOutlined style={{ color: "#52c41a" }} />,
-            placement: "topRight",
-            duration: 3,
-          });
-          setTimeout(() => navigate("/feedemandlist"), 1800);
-        } else if (skipped > 0) {
-          notifApi.warning({
-            message: "All Demands Already Exist",
-            description: `${skipped} student(s) already have unpaid demands for these fee types. No new demands were created.`,
-            icon: <ExclamationCircleOutlined style={{ color: "#faad14" }} />,
-            placement: "topRight",
-            duration: 5,
-          });
-        } else {
-          notifApi.error({
-            message: "Failed to Raise Demands",
-            description: `${failed} demand(s) failed. Please try again.`,
-            icon: <CloseCircleOutlined style={{ color: "#ff4d4f" }} />,
-            placement: "topRight",
-            duration: 5,
-          });
-        }
+        const result = await raiseOne(payload);
+        if (result === "created") created++;
+        else if (result === "skipped") skipped++;
+        else failed++;
+      }
+
+      if (created > 0) {
+        const desc = [
+          `${created} demand(s) raised successfully.`,
+          skipped > 0 ? `${skipped} skipped (already raised).` : "",
+          failed > 0 ? `${failed} failed.` : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        notifApi.success({
+          message: "Demands Raised Successfully!",
+          description: desc,
+          icon: <CheckCircleOutlined style={{ color: "#52c41a" }} />,
+          placement: "topRight",
+          duration: 3,
+        });
+        setTimeout(() => navigate("/feedemandlist"), 1800);
+      } else if (skipped > 0) {
+        notifApi.warning({
+          message: "All Demands Already Exist",
+          description: `${skipped} student(s) already have these fee items raised for ${academicYear}. No new demands were created.`,
+          icon: <ExclamationCircleOutlined style={{ color: "#faad14" }} />,
+          placement: "topRight",
+          duration: 5,
+        });
+      } else {
+        notifApi.error({
+          message: "Failed to Raise Demands",
+          description: `${failed} demand(s) failed. Please try again.`,
+          icon: <CloseCircleOutlined style={{ color: "#ff4d4f" }} />,
+          placement: "topRight",
+          duration: 5,
+        });
+      }
     } catch (e) {
       console.error("handleSubmit unexpected error:", e);
       notifApi.error({
@@ -550,29 +696,11 @@ export default function RaiseStudentDemand() {
     }
   };
 
-  /* ─── Admission number filter for student list ──────────────────────────── */
-  const visibleStudents = admissionFilter.trim()
-    ? studentList.filter((s) =>
-        s.admissionNumber?.toLowerCase().includes(admissionFilter.trim().toLowerCase()) ||
-        s.name?.toLowerCase().includes(admissionFilter.trim().toLowerCase())
-      )
-    : studentList;
-
   const filtersFilled = !!selectedGradeId;
 
-  /* ─── Check if a fee type has been raised for ALL currently selected students ── */
-  const isFeeTypeRaisedForAll = (feeType) => {
-    if (!feeType || studentList.length === 0) return false;
-    const norm = feeType.trim().toLowerCase();
-    return studentList.every((s) => {
-      const raised = raisedFeeTypesMap[s.admissionNumber] || new Set();
-      return raised.has(norm);
-    });
-  };
-
-  /* ════════════════════════════════════════════════════════════════════════════
+  /* ════════════════════════════════════════════════════════════════════════
      RENDER
-  ════════════════════════════════════════════════════════════════════════════ */
+  ════════════════════════════════════════════════════════════════════════ */
   return (
     <Layout>
       {notifContextHolder}
@@ -589,43 +717,80 @@ export default function RaiseStudentDemand() {
         .rsd-tbl tfoot td { padding: 11px 13px; font-weight: 700; color: #166534; }
       `}</style>
 
-      <div style={{ background: C.bg, minHeight: "100vh", padding: "20px 24px", fontFamily: FF }}>
-
-        {/* ── GRADIENT HEADER ── */}
-        <div style={{
-          background: `linear-gradient(135deg, ${C.primary} 0%, #2d4073 100%)`,
-          borderRadius: 12, padding: "16px 24px", marginBottom: 20,
-          display: "flex", justifyContent: "space-between", alignItems: "center",
-        }}>
+      <div
+        style={{
+          background: C.bg,
+          minHeight: "100vh",
+          padding: "20px 24px",
+          fontFamily: FF,
+        }}
+      >
+        {/* ── HEADER ── */}
+        <div
+          style={{
+            background: `linear-gradient(135deg, ${C.primary} 0%, #2d4073 100%)`,
+            borderRadius: 12,
+            padding: "16px 24px",
+            marginBottom: 20,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
           <div>
-            <h5 style={{ margin: 0, fontWeight: 700, fontSize: 17, color: "#fff" }}>
+            <h5
+              style={{
+                margin: 0,
+                fontWeight: 700,
+                fontSize: 17,
+                color: "#fff",
+              }}
+            >
               Raise a Demand
             </h5>
-            <p style={{ margin: "2px 0 0", fontSize: 12, color: "rgba(255,255,255,0.65)" }}>
-              Select grade, section, and fee items to raise demands for students.
+            <p
+              style={{
+                margin: "2px 0 0",
+                fontSize: 12,
+                color: "rgba(255,255,255,0.65)",
+              }}
+            >
+              Select grade, section, and fee items to raise demands for
+              students.
             </p>
           </div>
-
         </div>
 
-        {/* ─────────────────────── CARD 1: Settings (Course + Year only) ──────── */}
+        {/* ── CARD 1: Settings ── */}
         <div style={cardStyle}>
           <div style={sectionTitleStyle}>Settings</div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18, maxWidth: 500 }}>
-            {/* Academic Year (read-only) */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 18,
+              maxWidth: 500,
+            }}
+          >
             <div>
               <span style={labelStyle}>Academic Year</span>
-              <div style={{
-                ...inputStyle, background: "#f8fafc", color: C.primary,
-                fontWeight: 400, cursor: "not-allowed", display: "flex", alignItems: "center",
-              }}>
+              <div
+                style={{
+                  ...inputStyle,
+                  background: "#f8fafc",
+                  color: C.primary,
+                  fontWeight: 400,
+                  cursor: "not-allowed",
+                  display: "flex",
+                  alignItems: "center",
+                }}
+              >
                 {academicYear}
               </div>
               <div style={{ fontSize: 10, color: C.muted, marginTop: 3 }}>
                 Change from the top-bar year selector
               </div>
             </div>
-            {/* Student Application Category */}
             <div>
               <span style={labelStyle}>Student Application Category</span>
               <Select
@@ -642,21 +807,28 @@ export default function RaiseStudentDemand() {
                 style={{ width: "100%", fontFamily: FF }}
               >
                 {COURSE_OPTIONS.map((c) => (
-                  <Option key={c} value={c}>{c}</Option>
+                  <Option key={c} value={c}>
+                    {c}
+                  </Option>
                 ))}
               </Select>
             </div>
           </div>
         </div>
 
-        {/* ─────────────────────── CARD 2: Raise a Demand (Filters) ───────────── */}
+        {/* ── CARD 2: Filters ── */}
         <div style={cardStyle}>
           <div style={sectionTitleStyle}>
             <FilterOutlined style={{ marginRight: 8 }} />
             Filter Students
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 16 }}>
-
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(5, 1fr)",
+              gap: 16,
+            }}
+          >
             {/* Grade */}
             <div>
               <span style={labelStyle}>Grade *</span>
@@ -674,7 +846,9 @@ export default function RaiseStudentDemand() {
                 allowClear
               >
                 {filteredGradeOptions.map((g) => (
-                  <Option key={g.id} value={g.id}>{g.grade}</Option>
+                  <Option key={g.id} value={g.id}>
+                    {g.grade}
+                  </Option>
                 ))}
               </Select>
             </div>
@@ -696,7 +870,9 @@ export default function RaiseStudentDemand() {
                 allowClear
               >
                 {sectionOptions.map((s) => (
-                  <Option key={s.id} value={s.id}>{s.sectionName}</Option>
+                  <Option key={s.id} value={s.id}>
+                    {s.sectionName}
+                  </Option>
                 ))}
               </Select>
             </div>
@@ -717,7 +893,9 @@ export default function RaiseStudentDemand() {
                 allowClear
               >
                 {MEDIUM_OPTIONS.map((m) => (
-                  <Option key={m} value={m}>{m}</Option>
+                  <Option key={m} value={m}>
+                    {m}
+                  </Option>
                 ))}
               </Select>
             </div>
@@ -738,12 +916,18 @@ export default function RaiseStudentDemand() {
                 allowClear
               >
                 {STUDENT_TYPE_OPTIONS.map((t) => (
-                  <Option key={t} value={t} style={{ textTransform: "capitalize" }}>{t}</Option>
+                  <Option
+                    key={t}
+                    value={t}
+                    style={{ textTransform: "capitalize" }}
+                  >
+                    {t}
+                  </Option>
                 ))}
               </Select>
             </div>
 
-            {/* Admission Number search */}
+            {/* Admission / Name search */}
             <div>
               <span style={labelStyle}>Admission / Name</span>
               <div style={{ position: "relative" }}>
@@ -753,27 +937,51 @@ export default function RaiseStudentDemand() {
                   value={admissionFilter}
                   onChange={(e) => setAdmissionFilter(e.target.value)}
                 />
-                <SearchOutlined style={{
-                  position: "absolute", left: 9, top: "50%",
-                  transform: "translateY(-50%)", color: C.muted, fontSize: 13,
-                }} />
+                <SearchOutlined
+                  style={{
+                    position: "absolute",
+                    left: 9,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    color: C.muted,
+                    fontSize: 13,
+                  }}
+                />
               </div>
             </div>
           </div>
 
-          {/* Fetch Students button */}
-          <div style={{ marginTop: 16, display: "flex", alignItems: "center", gap: 12 }}>
+          <div
+            style={{
+              marginTop: 16,
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+            }}
+          >
             <button
               title={studLoading ? "Fetching…" : "Fetch Students"}
               style={{
-                display: "inline-flex", alignItems: "center", justifyContent: "center",
-                gap: 6, height: 34, padding: "0 18px",
-                width: "auto", flexShrink: 0, flexGrow: 0,
-                background: filtersFilled && !studLoading ? C.accentDark : C.muted,
-                color: "#fff", border: "none", borderRadius: 7,
-                cursor: filtersFilled && !studLoading ? "pointer" : "not-allowed",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 6,
+                height: 34,
+                padding: "0 18px",
+                width: "auto",
+                flexShrink: 0,
+                flexGrow: 0,
+                background:
+                  filtersFilled && !studLoading ? C.accentDark : C.muted,
+                color: "#fff",
+                border: "none",
+                borderRadius: 7,
+                cursor:
+                  filtersFilled && !studLoading ? "pointer" : "not-allowed",
                 opacity: !filtersFilled || studLoading ? 0.65 : 1,
-                fontSize: 13, fontWeight: 600, fontFamily: FF,
+                fontSize: 13,
+                fontWeight: 600,
+                fontFamily: FF,
               }}
               disabled={!filtersFilled || studLoading}
               onClick={fetchStudents}
@@ -783,69 +991,158 @@ export default function RaiseStudentDemand() {
             </button>
             {studentList.length > 0 && (
               <span style={{ fontSize: 13, color: C.muted }}>
-                {visibleStudents.length} of {studentList.length} student(s) shown
-                {selectedStdIds.size > 0 && <strong style={{ color: C.accent }}> · {selectedStdIds.size} selected</strong>}
+                {visibleStudents.length} of {studentList.length} student(s)
+                shown
+                {selectedStdIds.size > 0 && (
+                  <strong style={{ color: C.accent }}>
+                    {" "}
+                    · {selectedStdIds.size} selected
+                  </strong>
+                )}
               </span>
             )}
             {studError && (
-              <span style={{ fontSize: 13, color: C.danger }}>⚠ {studError}</span>
+              <span style={{ fontSize: 13, color: C.danger }}>
+                ⚠ {studError}
+              </span>
             )}
           </div>
         </div>
 
-        {/* ─────────────────────── CARD 3: Fee Items ─────────────────────────── */}
+        {/* ── CARD 3: Fee Items ── */}
         {!!selectedGradeId && (
           <div style={cardStyle}>
             <div style={sectionTitleStyle}>Annual Fee Structure</div>
 
             {feeLoading ? (
-              <div style={{ color: C.muted, fontSize: 13, padding: "12px 0" }}>Loading fee structure…</div>
+              <div style={{ color: C.muted, fontSize: 13, padding: "12px 0" }}>
+                Loading fee structure…
+              </div>
             ) : templateFeeItems.length > 0 ? (
               <>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
-                  {templateFeeItems.map((f, i) => (
-                    <label
-                      key={i}
-                      style={{
-                        display: "flex", alignItems: "center", gap: 10,
-                        padding: "12px 14px", borderRadius: 9, cursor: "pointer",
-                        background: checkedFees[i] ? C.accentLight : C.bg,
-                        border: `1.5px solid ${checkedFees[i] ? C.accent : C.border}`,
-                        transition: "all 0.12s",
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={!!checkedFees[i]}
-                        onChange={() => !isFeeTypeRaisedForAll(f.type) && toggleFee(i)}
-                        disabled={isFeeTypeRaisedForAll(f.type)}
-                        style={{ width: 15, height: 15, cursor: isFeeTypeRaisedForAll(f.type) ? "not-allowed" : "pointer" }}
-                        title={isFeeTypeRaisedForAll(f.type) ? "Already raised for all selected students" : ""}
-                      />
-                      <div style={{ flex: 1 }}>
-                        <div style={{ fontSize: 12.5, fontWeight: 700, color: C.primary }}>{f.type}</div>
-                        <div style={{ fontSize: 11, color: C.muted }}>{f.description}</div>
-                      </div>
-                      <div style={{ fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", color: checkedFees[i] ? C.accent : C.muted }}>
-                        ₹ {parseFloat(f.amount || 0).toLocaleString("en-IN")}
-                      </div>
-                    </label>
-                  ))}
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(3, 1fr)",
+                    gap: 10,
+                  }}
+                >
+                  {feeItemGroups.map((g) => {
+                    // Greyed out only when THIS exact type + description is
+                    // already raised for every student in the list.
+                    const isRaisedForAll = isFeeItemRaisedForAll(
+                      g.type,
+                      g.description,
+                    );
+                    const isChecked = g.indices.every((i) => !!checkedFees[i]);
+                    const isActive = isChecked && !isRaisedForAll;
+                    return (
+                      <label
+                        key={g.indices.join("-")}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 10,
+                          padding: "12px 14px",
+                          borderRadius: 9,
+                          cursor: isRaisedForAll ? "not-allowed" : "pointer",
+                          background: isRaisedForAll
+                            ? "#eceff4"
+                            : isActive
+                              ? C.accentLight
+                              : C.bg,
+                          border: `1.5px solid ${isActive ? C.accent : C.border}`,
+                          opacity: isRaisedForAll ? 0.55 : 1,
+                          transition: "all 0.12s",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked && !isRaisedForAll}
+                          onChange={() =>
+                            !isRaisedForAll && toggleFeeGroup(g.indices)
+                          }
+                          disabled={isRaisedForAll}
+                          style={{
+                            width: 15,
+                            height: 15,
+                            cursor: isRaisedForAll ? "not-allowed" : "pointer",
+                          }}
+                          title={
+                            isRaisedForAll
+                              ? `Already raised for ${academicYear} — cannot be raised again`
+                              : ""
+                          }
+                        />
+                        <div style={{ flex: 1 }}>
+                          <div
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: 700,
+                              color: C.primary,
+                            }}
+                          >
+                            {g.type}
+                          </div>
+                          <div style={{ fontSize: 11, color: C.muted }}>
+                            {g.description}
+                            {isRaisedForAll && " · Already raised"}
+                          </div>
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 700,
+                            whiteSpace: "nowrap",
+                            color: isActive ? C.accent : C.muted,
+                          }}
+                        >
+                          ₹ {parseFloat(g.amount || 0).toLocaleString("en-IN")}
+                        </div>
+                      </label>
+                    );
+                  })}
                 </div>
-                <div style={{
-                  marginTop: 14, padding: "12px 16px", background: C.bg, borderRadius: 8,
-                  display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 16,
-                }}>
-                  <span style={{ fontSize: 13, color: C.muted, fontWeight: 600 }}>Selected total:</span>
-                  <span style={{ fontSize: 19, fontWeight: 700, color: C.primary }}>
-                    ₹ {selectedFeeTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                <div
+                  style={{
+                    marginTop: 14,
+                    padding: "12px 16px",
+                    background: C.bg,
+                    borderRadius: 8,
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    alignItems: "center",
+                    gap: 16,
+                  }}
+                >
+                  <span
+                    style={{ fontSize: 13, color: C.muted, fontWeight: 600 }}
+                  >
+                    Selected total:
+                  </span>
+                  <span
+                    style={{ fontSize: 19, fontWeight: 700, color: C.primary }}
+                  >
+                    ₹{" "}
+                    {selectedFeeTotal.toLocaleString("en-IN", {
+                      minimumFractionDigits: 2,
+                    })}
                   </span>
                 </div>
               </>
             ) : (
-              <div style={{ color: C.warning, fontSize: 13, padding: "10px 0" }}>
+              <div
+                style={{ color: C.warning, fontSize: 13, padding: "10px 0" }}
+              >
                 ⚠ No fee structure found for the selected filters.{" "}
-                <span style={{ color: C.accent, cursor: "pointer", fontWeight: 600 }} onClick={() => navigate("/feedemandlist")}>
+                <span
+                  style={{
+                    color: C.accent,
+                    cursor: "pointer",
+                    fontWeight: 600,
+                  }}
+                  onClick={() => navigate("/feedemandlist")}
+                >
                   Create a fee structure first.
                 </span>
               </div>
@@ -853,35 +1150,62 @@ export default function RaiseStudentDemand() {
           </div>
         )}
 
-        {/* ─────────────────────── CARD 4: Student List Table ────────────────── */}
+        {/* ── CARD 4: Student List ── */}
         {studentList.length > 0 && (
-          <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, marginBottom: 20, overflow: "hidden", boxShadow: "0 1px 6px rgba(0,0,0,0.05)" }}>
-            {/* Table card header */}
-            <div style={{
-              display: "flex", justifyContent: "space-between", alignItems: "center",
-              padding: "13px 18px", borderBottom: `1.5px solid ${C.border}`, background: C.bg,
-            }}>
+          <div
+            style={{
+              background: C.card,
+              border: `1px solid ${C.border}`,
+              borderRadius: 12,
+              marginBottom: 20,
+              overflow: "hidden",
+              boxShadow: "0 1px 6px rgba(0,0,0,0.05)",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "13px 18px",
+                borderBottom: `1.5px solid ${C.border}`,
+                background: C.bg,
+              }}
+            >
               <span style={{ fontSize: 14, fontWeight: 700, color: C.primary }}>
                 Students
-                <span style={{
-                  marginLeft: 8, fontSize: 11, fontWeight: 600, color: C.accent,
-                  background: C.accentLight, padding: "2px 10px", borderRadius: 20,
-                }}>
+                <span
+                  style={{
+                    marginLeft: 8,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: C.accent,
+                    background: C.accentLight,
+                    padding: "2px 10px",
+                    borderRadius: 20,
+                  }}
+                >
                   {selectedStdIds.size} / {eligibleStudents.length} selected
                 </span>
                 {(() => {
-                  // Count total raised fee-type demands across all visible students
                   const totalRaised = studentList.reduce((sum, s) => {
                     const raised = raisedFeeTypesMap[s.admissionNumber];
                     return sum + (raised ? raised.size : 0);
                   }, 0);
                   return totalRaised > 0 ? (
-                    <span style={{
-                      marginLeft: 6, fontSize: 11, fontWeight: 600,
-                      color: "#92400e", background: "#fef3c7",
-                      padding: "2px 10px", borderRadius: 20,
-                    }}>
-                      {totalRaised} demand{totalRaised !== 1 ? "s" : ""} already raised
+                    <span
+                      style={{
+                        marginLeft: 6,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: "#92400e",
+                        background: "#fef3c7",
+                        padding: "2px 10px",
+                        borderRadius: 20,
+                      }}
+                    >
+                      {totalRaised} demand{totalRaised !== 1 ? "s" : ""} already
+                      raised
                     </span>
                   ) : null;
                 })()}
@@ -896,9 +1220,17 @@ export default function RaiseStudentDemand() {
                       <input
                         type="checkbox"
                         checked={allStudentsSelected}
-                        onChange={allStudentsSelected ? clearAllStudents : selectAllStudents}
+                        onChange={
+                          allStudentsSelected
+                            ? clearAllStudents
+                            : selectAllStudents
+                        }
                         style={{ width: 15, height: 15, cursor: "pointer" }}
-                        title={allStudentsSelected ? "Deselect all" : "Select all eligible"}
+                        title={
+                          allStudentsSelected
+                            ? "Deselect all"
+                            : "Select all eligible"
+                        }
                       />
                     </th>
                     <th style={{ width: 44 }}>S.No</th>
@@ -914,71 +1246,125 @@ export default function RaiseStudentDemand() {
                 </thead>
                 <tbody>
                   {visibleStudents.map((s, idx) => {
-                    const studentRaisedTypes = raisedFeeTypesMap[s.admissionNumber] || new Set();
-                    // Only consider the fee items the admin has currently checked
-                    const checkedFeeTypes = getSelectedFeeItems().map(f => (f.type || "").trim().toLowerCase());
-                    // Row is blocked only if every *checked* fee item is already raised for this student
-                    const alreadyRaised = checkedFeeTypes.length > 0 &&
-                      checkedFeeTypes.every(t => studentRaisedTypes.has(t));
+                    const studentRaised =
+                      raisedFeeTypesMap[s.admissionNumber] || new Set();
+                    // keys (type + description) of the currently checked fee items
+                    const checkedKeys = getCheckedFeeItems().map((f) =>
+                      feeKey(f.type, f.description),
+                    );
+                    // Locked only if EVERY checked fee item is already raised for this student
+                    const alreadyRaised =
+                      checkedKeys.length > 0 &&
+                      checkedKeys.every((k) => studentRaised.has(k));
                     const isSelected = selectedStdIds.has(s.admissionNumber);
                     return (
                       <tr
                         key={s.admissionNumber}
                         className={isSelected ? "rsd-selected" : ""}
-                        onClick={() => !alreadyRaised && toggleStudent(s.admissionNumber)}
-                        style={{ opacity: alreadyRaised ? 0.7 : 1, cursor: alreadyRaised ? "default" : "pointer" }}
+                        onClick={() =>
+                          !alreadyRaised && toggleStudent(s.admissionNumber)
+                        }
+                        style={{
+                          opacity: alreadyRaised ? 0.7 : 1,
+                          cursor: alreadyRaised ? "default" : "pointer",
+                        }}
                       >
                         <td style={{ textAlign: "center" }}>
                           {alreadyRaised ? (
-                            <span style={{ fontSize: 16, color: C.success }}>✓</span>
+                            <span style={{ fontSize: 16, color: C.success }}>
+                              ✓
+                            </span>
                           ) : (
                             <input
                               type="checkbox"
                               checked={isSelected}
                               onChange={() => toggleStudent(s.admissionNumber)}
                               onClick={(e) => e.stopPropagation()}
-                              style={{ width: 15, height: 15, cursor: "pointer" }}
+                              style={{
+                                width: 15,
+                                height: 15,
+                                cursor: "pointer",
+                              }}
                             />
                           )}
                         </td>
-                        <td style={{ color: C.muted, fontWeight: 600 }}>{idx + 1}</td>
-                        <td style={{ fontFamily: "monospace", fontSize: 12, color: C.muted }}>
+                        <td style={{ color: C.muted, fontWeight: 600 }}>
+                          {idx + 1}
+                        </td>
+                        <td
+                          style={{
+                            fontFamily: "monospace",
+                            fontSize: 12,
+                            color: C.muted,
+                          }}
+                        >
                           {s.admissionNumber}
                         </td>
-                        <td style={{ color: C.muted, fontSize: 12 }}>{s.emisNum || "—"}</td>
+                        <td style={{ color: C.muted, fontSize: 12 }}>
+                          {s.emisNum || "—"}
+                        </td>
                         <td style={{ fontWeight: 600 }}>{s.name}</td>
-                        <td style={{ textAlign: "center" }}>{s.Grade?.grade || selectedGradeLabel}</td>
-                        <td style={{ textAlign: "center" }}>{s.Section?.sectionName || "—"}</td>
+                        <td style={{ textAlign: "center" }}>
+                          {s.Grade?.grade || selectedGradeLabel}
+                        </td>
+                        <td style={{ textAlign: "center" }}>
+                          {s.Section?.sectionName || "—"}
+                        </td>
                         <td>{s.medium || s.preferredmedium || "—"}</td>
                         <td>
                           {s.studentType ? (
-                            <span style={{
-                              display: "inline-block", padding: "2px 9px", borderRadius: 12,
-                              fontSize: 11, fontWeight: 700,
-                              color:      s.studentType === "new" ? C.success : C.accent,
-                              background: s.studentType === "new" ? C.successLight : C.accentLight,
-                            }}>
+                            <span
+                              style={{
+                                display: "inline-block",
+                                padding: "2px 9px",
+                                borderRadius: 12,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                color:
+                                  s.studentType === "new"
+                                    ? C.success
+                                    : C.accent,
+                                background:
+                                  s.studentType === "new"
+                                    ? C.successLight
+                                    : C.accentLight,
+                              }}
+                            >
                               {s.studentType}
                             </span>
-                          ) : "—"}
+                          ) : (
+                            "—"
+                          )}
                         </td>
                         <td>
                           {alreadyRaised ? (
-                            <span style={{
-                              display: "inline-block", padding: "3px 10px", borderRadius: 12,
-                              fontSize: 11, fontWeight: 700,
-                              color: "#92400e", background: "#fef3c7",
-                              border: "1px solid #fde68a",
-                            }}>
+                            <span
+                              style={{
+                                display: "inline-block",
+                                padding: "3px 10px",
+                                borderRadius: 12,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                color: "#92400e",
+                                background: "#fef3c7",
+                                border: "1px solid #fde68a",
+                              }}
+                            >
                               Demand Raised
                             </span>
                           ) : (
-                            <span style={{
-                              display: "inline-block", padding: "3px 10px", borderRadius: 12,
-                              fontSize: 11, fontWeight: 700,
-                              color: "#166534", background: C.successLight,
-                              border: `1px solid ${C.success}`,
-                            }}>
+                            <span
+                              style={{
+                                display: "inline-block",
+                                padding: "3px 10px",
+                                borderRadius: 12,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                color: "#166534",
+                                background: C.successLight,
+                                border: `1px solid ${C.success}`,
+                              }}
+                            >
                               Eligible
                             </span>
                           )}
@@ -992,31 +1378,49 @@ export default function RaiseStudentDemand() {
           </div>
         )}
 
-        {/* ─────────────────────── Action Buttons ─────────────────────────────── */}
-        <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", marginTop: 4 }}>
-          <button style={btnSecondary} onClick={() => navigate("/feedemandlist")}>
+        {/* ── Action Buttons ── */}
+        <div
+          style={{
+            display: "flex",
+            gap: 12,
+            justifyContent: "flex-end",
+            marginTop: 4,
+          }}
+        >
+          <button
+            style={btnSecondary}
+            onClick={() => navigate("/feedemandlist")}
+          >
             Cancel
           </button>
           <button
             style={{
-              display: "inline-flex", alignItems: "center", gap: 7,
-              padding: "9px 24px", background: templateFeeItems.length && !saving ? C.accentDark : C.muted,
-              color: "#fff", border: "none", borderRadius: 7,
-              fontWeight: 700, fontSize: 14,
-              cursor: saving || !templateFeeItems.length ? "not-allowed" : "pointer",
-              opacity: saving || !templateFeeItems.length ? 0.6 : 1, fontFamily: FF,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              padding: "9px 24px",
+              background:
+                templateFeeItems.length && !saving ? C.accentDark : C.muted,
+              color: "#fff",
+              border: "none",
+              borderRadius: 7,
+              fontWeight: 700,
+              fontSize: 14,
+              cursor:
+                saving || !templateFeeItems.length ? "not-allowed" : "pointer",
+              opacity: saving || !templateFeeItems.length ? 0.6 : 1,
+              fontFamily: FF,
             }}
             onClick={handleSubmit}
             disabled={saving || !templateFeeItems.length}
           >
             <RiseOutlined style={{ fontSize: 14 }} />
-            {saving ? "Saving…" : `Raise Demand for ${selectedStdIds.size} Student(s)`}
+            {saving
+              ? "Saving…"
+              : `Raise Demand for ${selectedStdIds.size} Student(s)`}
           </button>
         </div>
-
       </div>
     </Layout>
   );
 }
-
-

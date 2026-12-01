@@ -42,6 +42,21 @@ const labelStyle = {
 const modeColor = (m) =>
   m === "Cash" ? C.success : m === "Online" ? C.accent : m === "Cheque" ? "#8b5cf6" : C.muted;
 
+/* ── Date helper: returns the LOCAL (IST) calendar date as YYYY-MM-DD.
+   Handles "2026-09-19", "2026-09-19T00:00:00.000Z" and "2026-09-18T18:30:00.000Z".
+   Using split("T")[0] on an ISO/UTC string gives the previous day for IST dates. ── */
+const toLocalDateStr = (d) => {
+  if (!d) return "";
+  const s = String(d);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dt = new Date(d);
+  if (isNaN(dt.getTime())) return s.split("T")[0];
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const day = String(dt.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
 const FeeCollectionList = () => {
   const user     = JSON.parse(localStorage.getItem("user") || "{}");
   const rawRole  = (user?.roleName || "").toString().trim().toLowerCase().replace(/\s+/g, "");
@@ -104,7 +119,7 @@ const FeeCollectionList = () => {
     if (filterGrade)     result = result.filter((c) => c.grade === filterGrade);
     if (filterSection)   result = result.filter((c) => c.section === filterSection);
     if (filterAdmission) result = result.filter((c) => c.admission_number?.toLowerCase().includes(filterAdmission.toLowerCase()));
-    if (filterDate)      result = result.filter((c) => c.collection_date === filterDate);
+    if (filterDate)      result = result.filter((c) => toLocalDateStr(c.collection_date) === filterDate);
     setFiltered(result);
   };
 
@@ -205,7 +220,7 @@ const FeeCollectionList = () => {
       </head><body><div class="rw">
       <div class="hd">${logoHTML ? `<div class="hd-logo">${logoHTML}</div>` : ""}<div class="hd-info"><div class="sn">${schoolName}</div>${schoolAddress ? `<div class="sa">${schoolAddress}</div>` : ""}<div class="rb">Fee Payment Receipt</div></div></div>
       <div class="bd"><div class="rm"><div class="rn">Receipt No: <span>${record.receipt_no || "—"}</span></div><div class="rd">Date: <span>${formatDate(record.collection_date)}</span></div></div>
-      <div class="ig"><div class="ir"><span class="il">Student Name</span><span class="iv">${record.student_name || "—"}</span></div><div class="ir"><span class="il">Admission Number</span><span class="iv">${record.admission_number || "—"}</span></div><div class="ir"><span class="il">Academic Year</span><span class="iv">${record.academic_year || "—"}</span></div><div class="ir"><span class="il">Course</span><span class="iv">${record.course || "—"}</span></div><div class="ir"><span class="il">Grade &amp; Section</span><span class="iv">${record.grade || "—"} — ${record.section || "—"}</span></div><div class="ir"><span class="il">Medium</span><span class="iv">${record.medium || "—"}</span></div><div class="ir"><span class="il">Payment Mode</span><span class="iv">${record.payment_mode || "Cash"}</span></div></div>
+      <div class="ig"><div class="ir"><span class="il">Student Name</span><span class="iv">${record.student_name || "—"}</span></div><div class="ir"><span class="il">Admission Number</span><span class="iv">${record.admission_number || "—"}</span></div><div class="ir"><span class="il">EMIS Number</span><span class="iv">${record.emis_number || "—"}</span></div><div class="ir"><span class="il">Academic Year</span><span class="iv">${record.academic_year || "—"}</span></div><div class="ir"><span class="il">Course</span><span class="iv">${record.course || "—"}</span></div><div class="ir"><span class="il">Grade &amp; Section</span><span class="iv">${record.grade || "—"} — ${record.section || "—"}</span></div><div class="ir"><span class="il">Medium</span><span class="iv">${record.medium || "—"}</span></div><div class="ir"><span class="il">Payment Mode</span><span class="iv">${record.payment_mode || "Cash"}</span></div></div>
       <table><thead><tr><th width="40">#</th><th>Fee Type</th><th style="text-align:right">Amount</th></tr></thead><tbody>${feeItemsRows}<tr class="tr"><td colspan="2">Total Paid</td><td style="text-align:right">${paidAmt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td></tr>${balanceRow}</tbody></table>
       <div style="margin-top:20px;padding-top:14px;border-top:1.5px dashed #ddd;display:flex;justify-content:space-between;align-items:flex-end;">
         <div style="font-size:10.5px;color:#999;line-height:1.9;flex:1;">* This is a computer-generated receipt.<br/>* Please retain this receipt for your records.<br/>* For queries, contact the school office.</div>

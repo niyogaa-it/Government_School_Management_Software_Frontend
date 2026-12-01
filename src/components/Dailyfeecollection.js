@@ -44,6 +44,21 @@ const btnBase = {
   transition: "opacity 0.15s, background 0.15s",
 };
 
+/* ── Date helper: returns the LOCAL (IST) calendar date as YYYY-MM-DD.
+   Handles "2026-09-19", "2026-09-19T00:00:00.000Z" and "2026-09-18T18:30:00.000Z".
+   Using split("T")[0] on an ISO/UTC string gives the previous day for IST dates. ── */
+const toLocalDateStr = (d) => {
+  if (!d) return "";
+  const s = String(d);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dt = new Date(d);
+  if (isNaN(dt.getTime())) return s.split("T")[0];
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const day = String(dt.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
 const DailyFeeCollection = () => {
   const user = JSON.parse(localStorage.getItem("user") || "{}");
   const rawRole = (user?.roleName || "")
@@ -56,18 +71,34 @@ const DailyFeeCollection = () => {
 
   const { selectedSchool, selectedYear } = useFilter();
 
-  const getTodayDate = () => new Date().toISOString().split("T")[0];
+  const getTodayDate = () => toLocalDateStr(new Date());
 
   const [fromDate, setFromDate] = useState(getTodayDate());
   const [toDate, setToDate] = useState(getTodayDate());
-  const [collections, setCollections] = useState([]);
-  const [summary, setSummary] = useState({
-    PTA: 0,
-    Management: 0,
-    Special: 0,
-    total: 0,
-  });
+  // Records for the selected date range / school / year (before SSLC-HSC filter)
+  const [allCollections, setAllCollections] = useState([]);
+  // Receipt type filter: "all" | "SSLC" | "HSC"
+  const [receiptType, setReceiptType] = useState("all");
   const [loading, setLoading] = useState(false);
+
+  // Works out whether a receipt belongs to SSLC or HSC.
+  // 1) Receipt number, e.g. RLMHSS/HSC/FC/2026-2027/0002 or .../SSLC/FC/...
+  // 2) Fallback to grade: X = SSLC, XI / XII = HSC
+  const getReceiptType = (c) => {
+    const rn = String(c.receipt_no || "").toUpperCase();
+    if (/(^|[\/\-_ ])SSLC([\/\-_ ]|$)/.test(rn)) return "SSLC";
+    if (/(^|[\/\-_ ])HSC([\/\-_ ]|$)/.test(rn)) return "HSC";
+    const g = String(c.grade || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (g === "X" || g === "10" || g === "10TH") return "SSLC";
+    if (["XI", "XII", "11", "12", "11TH", "12TH"].includes(g)) return "HSC";
+    return "";
+  };
+
+  // Apply the SSLC / HSC filter on top of the date-range results
+  const collections =
+    receiptType === "all"
+      ? allCollections
+      : allCollections.filter((c) => getReceiptType(c) === receiptType);
 
   // Sort state: { key, dir } — key is a column key, dir is "asc" | "desc"
   const [sortCfg, setSortCfg] = useState({ key: null, dir: "asc" });
@@ -93,9 +124,7 @@ const DailyFeeCollection = () => {
       const all = res.data.data || [];
       const norm = (y) => y?.replace(/\s*-\s*/g, "-").trim();
       const filtered = all.filter((c) => {
-        const d = c.collection_date
-          ? c.collection_date.toString().split("T")[0]
-          : "";
+        const d = toLocalDateStr(c.collection_date);
 
         if (!d) return false;
 
@@ -109,47 +138,107 @@ const DailyFeeCollection = () => {
           return false;
         return true;
       });
-      buildSummary(filtered);
-      setCollections(filtered);
+      if (filtered.length && !getFeeItems(filtered[0]).length) {
+        console.warn(
+          "DailyFee: no fee items found on record. Available keys:",
+          Object.keys(filtered[0]),
+          filtered[0],
+        );
+      }
+      setAllCollections(filtered);
     } catch (err) {
       console.error("fetchCollections error:", err);
-      setCollections([]);
-      buildSummary([]);
+      setAllCollections([]);
     } finally {
       setLoading(false);
     }
   };
 
-  const buildSummary = (data) => {
-    const s = { PTA: 0, Management: 0, Special: 0, total: 0 };
-    data.forEach((c) => {
-      let items = c.fee_items || [];
-      if (typeof items === "string") {
-        try {
-          items = JSON.parse(items);
-        } catch {
-          items = [];
-        }
+  // ── Fee item helpers: tolerate different key names / JSON-string payloads ──
+  const parseMaybeJson = (v) => {
+    let x = v;
+    for (let i = 0; i < 2 && typeof x === "string"; i++) {
+      try {
+        x = JSON.parse(x);
+      } catch {
+        return [];
       }
-      items.forEach((item) => {
-        const t = item.type || "";
-        // PTA: exact match
-        if (t === "PTA") s.PTA += parseFloat(item.amount || 0);
-        // Management: exact "Management" OR prefixed "Management - Tuition Fee" etc.
-        else if (
-          t === "Management" ||
-          t.startsWith("Management -") ||
-          t.startsWith("Management-")
-        )
-          s.Management += parseFloat(item.amount || 0);
-        // Special: "Special Fee - Science Group" etc.
-        else if (t.startsWith("Special Fee") || t.startsWith("Special-"))
-          s.Special += parseFloat(item.amount || 0);
-      });
-      s.total += parseFloat(c.paid_amount || 0);
-    });
-    setSummary(s);
+    }
+    return x;
   };
+  const getFeeItems = (c) => {
+    const raw =
+      c.fee_items ?? c.feeItems ?? c.fee_details ?? c.feeDetails ?? c.items ?? [];
+    const parsed = parseMaybeJson(raw);
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && typeof parsed === "object") {
+      const vals = Object.values(parsed);
+      return vals.every((x) => x && typeof x === "object") ? vals : [];
+    }
+    return [];
+  };
+  const itemTitle = (it) =>
+    String(
+      it?.type ?? it?.fee_type ?? it?.feeType ?? it?.title ?? it?.fee_title ?? it?.name ?? "",
+    ).trim();
+  const itemAmount = (it) =>
+    parseFloat(it?.amount ?? it?.fee_amount ?? it?.paid_amount ?? 0) || 0;
+
+  // Sort order for fee titles: PTA first, then Management, Special, then the rest (A-Z).
+  const titleRank = (t) => {
+    const l = String(t || "").trim().toLowerCase();
+    if (l.startsWith("pta")) return 0;
+    if (l.startsWith("management")) return 1;
+    if (l.startsWith("special")) return 2;
+    return 3;
+  };
+
+  // Colour for a fee title card (by its group).
+  const titleColor = (t) => {
+    const r = titleRank(t);
+    if (r === 0) return { accent: C.success, bg: C.successLight };
+    if (r === 1) return { accent: C.warning, bg: C.warningLight };
+    if (r === 2) return { accent: C.purple, bg: C.purpleLight };
+    return { accent: C.danger, bg: "#fee2e2" };
+  };
+
+  // Builds per-fee-title totals + grand total for the given receipts.
+  // Titles are read dynamically from each receipt's fee_items, e.g.
+  // "PTA", "Management - Tuition Fee", "Management - Other Fee", "Special Fee - Science Fee".
+  const computeSummary = (data) => {
+    const byTitle = {};
+    let total = 0;
+    data.forEach((c) => {
+      let items = getFeeItems(c);
+
+      const paid = parseFloat(c.paid_amount || 0);
+      const itemsTotal = items.reduce(
+        (sum, it) => sum + itemAmount(it),
+        0,
+      );
+
+      if (itemsTotal > 0) {
+        // fee_items hold the FULL demand amounts, but paid_amount can be a partial
+        // payment. Split what was actually paid across the items in proportion,
+        // so the sum of all titles always equals Total Collected.
+        const factor = paid / itemsTotal;
+        items.forEach((item) => {
+          const title = itemTitle(item) || "Other Fee";
+          byTitle[title] =
+            (byTitle[title] || 0) + itemAmount(item) * factor;
+        });
+      } else if (paid) {
+        byTitle["Other Fee"] = (byTitle["Other Fee"] || 0) + paid;
+      }
+      total += paid;
+    });
+    const titles = Object.keys(byTitle)
+      .sort((a, b) => titleRank(a) - titleRank(b) || a.localeCompare(b))
+      .map((t) => ({ title: t, amount: Math.round(byTitle[t] * 100) / 100 }));
+    return { titles, total: Math.round(total * 100) / 100 };
+  };
+
+  const summary = computeSummary(collections);
 
   const formatDate = (d) => {
     if (!d) return "—";
@@ -188,36 +277,23 @@ const DailyFeeCollection = () => {
           ? C.purple
           : C.muted;
 
-  /* Summary card config */
+  /* Summary card config — one card per fee title (dynamic) + grand total */
+  const typeLabel =
+    receiptType === "all" ? "All receipts" : `${receiptType} receipts`;
   const summaryCards = [
     {
       label: "Total Collected",
       value: formatINR(summary.total),
-      sub: "All fee types",
+      sub: `Grand total · ${typeLabel}`,
       accent: C.accent,
       bg: C.accentLight,
     },
-    {
-      label: "PTA Fee",
-      value: formatINR(summary.PTA),
-      sub: "PTA collections",
-      accent: C.success,
-      bg: C.successLight,
-    },
-    {
-      label: "Management Fee",
-      value: formatINR(summary.Management),
-      sub: "Tuition, Uniform etc.",
-      accent: C.warning,
-      bg: C.warningLight,
-    },
-    {
-      label: "Special Fee",
-      value: formatINR(summary.Special),
-      sub: "Science, Arts etc.",
-      accent: "#8b5cf6",
-      bg: "#ede9fe",
-    },
+    ...summary.titles.map(({ title, amount }) => ({
+      label: title,
+      value: formatINR(amount),
+      sub: "Fee title total",
+      ...titleColor(title),
+    })),
     {
       label: "Total Receipts",
       value: collections.length,
@@ -235,16 +311,9 @@ const DailyFeeCollection = () => {
     Grade: (c) => c.grade || "",
     Section: (c) => c.section || "",
     "Fee Type": (c) => {
-      let fi = c.fee_items || [];
-      if (typeof fi === "string") {
-        try {
-          fi = JSON.parse(fi);
-        } catch {
-          fi = [];
-        }
-      }
+      let fi = getFeeItems(c);
       return fi
-        .map((f) => f.type)
+        .map((f) => itemTitle(f))
         .filter(Boolean)
         .join(", ");
     },
@@ -311,6 +380,10 @@ const DailyFeeCollection = () => {
   })();
 
   const activeFilterCount = Object.values(colFilters).filter(Boolean).length;
+  const displayTotal = displayRows.reduce(
+    (sum, c) => sum + parseFloat(c.paid_amount || 0),
+    0,
+  );
 
   /* ── EXPORT TO EXCEL ── */
   const exportToExcel = () => {
@@ -335,16 +408,9 @@ const DailyFeeCollection = () => {
     ];
 
     const rows = collections.map((c, i) => {
-      let feeItemsArr = c.fee_items || [];
-      if (typeof feeItemsArr === "string") {
-        try {
-          feeItemsArr = JSON.parse(feeItemsArr);
-        } catch {
-          feeItemsArr = [];
-        }
-      }
+      let feeItemsArr = getFeeItems(c);
       const feeTypes = feeItemsArr
-        .map((f) => f.type)
+        .map((f) => itemTitle(f))
         .filter(Boolean)
         .join(", ");
       const feeDescs = feeItemsArr
@@ -376,54 +442,17 @@ const DailyFeeCollection = () => {
       ];
     });
 
-    // Add summary rows at the bottom
+    // Add summary rows at the bottom: grand total + each fee title
+    const blank = ["", "", "", "", "", "", "", ""];
     const summaryRows = [
       [],
       ["Summary"],
-      [
-        "Total Collected",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        parseFloat(summary.total).toFixed(2),
-      ],
-      [
-        "PTA Fee",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        parseFloat(summary.PTA).toFixed(2),
-      ],
-      [
-        "Management Fee",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        parseFloat(summary.Management).toFixed(2),
-      ],
-      [
-        "Special Fee",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        parseFloat(summary.Special).toFixed(2),
-      ],
+      ["Total Collected", ...blank, parseFloat(summary.total).toFixed(2)],
+      ...summary.titles.map((t) => [
+        t.title,
+        ...blank,
+        parseFloat(t.amount).toFixed(2),
+      ]),
       ["Total Receipts", collections.length],
     ];
 
@@ -439,7 +468,8 @@ const DailyFeeCollection = () => {
 
     const csvLines = [
       [`Daily Fee Collection Report`],
-      [`Date: ${formatDisplayDate(fromDate)} - {formatDisplayDate(toDate)}`],
+      [`Date: ${formatDisplayDate(fromDate)} - ${formatDisplayDate(toDate)}`],
+      [`Receipt Type: ${receiptType === "all" ? "All" : receiptType}`],
       [],
       headers.map(escape).join(","),
       ...rows.map((row) => row.map(escape).join(",")),
@@ -451,7 +481,7 @@ const DailyFeeCollection = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `DailyFeeCollection_${fromDate}_to_${toDate}.csv`;
+    a.download = `DailyFeeCollection${receiptType === "all" ? "" : "_" + receiptType}_${fromDate}_to_${toDate}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -622,8 +652,10 @@ const DailyFeeCollection = () => {
             style={{
               display: "flex",
               alignItems: "center",
-              gap: 8,
-              flexShrink: 0,
+              gap: 6,
+              flexWrap: "wrap",
+              justifyContent: "flex-end",
+              maxWidth: "100%",
             }}
           >
             {/* Date picker — exact same height as Today & Print buttons */}
@@ -719,6 +751,39 @@ const DailyFeeCollection = () => {
                 />
               </div>
             </div>
+            {/* SSLC / HSC receipt type dropdown */}
+            <select
+              value={receiptType}
+              onChange={(e) => setReceiptType(e.target.value)}
+              title="Filter receipts by type"
+              style={{
+                height: 30,
+                padding: "0 10px",
+                borderRadius: 7,
+                border: "1.5px solid rgba(255,255,255,0.22)",
+                background: "rgba(255,255,255,0.12)",
+                color: "#fff",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+                outline: "none",
+                minWidth: 120,
+                width: "auto",
+                flex: "0 0 auto",
+                boxSizing: "border-box",
+              }}
+            >
+              <option value="all" style={{ color: C.text }}>
+                All Receipts
+              </option>
+              <option value="SSLC" style={{ color: C.text }}>
+                SSLC
+              </option>
+              <option value="HSC" style={{ color: C.text }}>
+                HSC
+              </option>
+            </select>
+
             {/* Today button */}
             {!isToday && (
               <button
@@ -732,15 +797,18 @@ const DailyFeeCollection = () => {
                   alignItems: "center",
                   gap: 5,
                   height: 30,
-                  padding: "0 11px",
                   borderRadius: 7,
                   border: "1.5px solid rgba(255,255,255,0.22)",
                   background: "rgba(255,255,255,0.12)",
                   color: "#fff",
-                  fontSize: 12,
                   fontWeight: 600,
                   cursor: "pointer",
                   boxSizing: "border-box",
+                width: "auto",
+                flex: "0 0 auto",
+                padding: "0 9px",
+                fontSize: 11,
+                whiteSpace: "nowrap",
                 }}
               >
                 <ReloadOutlined style={{ fontSize: 12 }} />
@@ -757,17 +825,20 @@ const DailyFeeCollection = () => {
                 alignItems: "center",
                 gap: 5,
                 height: 30,
-                padding: "0 11px",
                 borderRadius: 7,
                 border: "1.5px solid rgba(255,255,255,0.22)",
                 background: collections.length
                   ? "rgba(34,197,94,0.25)"
                   : "rgba(255,255,255,0.08)",
                 color: collections.length ? "#fff" : "rgba(255,255,255,0.4)",
-                fontSize: 12,
                 fontWeight: 600,
                 cursor: collections.length ? "pointer" : "not-allowed",
                 boxSizing: "border-box",
+                width: "auto",
+                flex: "0 0 auto",
+                padding: "0 9px",
+                fontSize: 11,
+                whiteSpace: "nowrap",
               }}
               title="Export to Excel"
             >
@@ -783,15 +854,18 @@ const DailyFeeCollection = () => {
                 alignItems: "center",
                 gap: 5,
                 height: 30,
-                padding: "0 11px",
                 borderRadius: 7,
                 border: "1.5px solid rgba(255,255,255,0.22)",
                 background: "rgba(255,255,255,0.12)",
                 color: "#fff",
-                fontSize: 12,
                 fontWeight: 600,
                 cursor: "pointer",
                 boxSizing: "border-box",
+                width: "auto",
+                flex: "0 0 auto",
+                padding: "0 9px",
+                fontSize: 11,
+                whiteSpace: "nowrap",
               }}
             >
               <PrinterOutlined style={{ fontSize: 12 }} />
@@ -914,12 +988,17 @@ const DailyFeeCollection = () => {
               Date: {formatDisplayDate(fromDate)} - {formatDisplayDate(toDate)}
             </p>
             <p>
-              Total Records: {collections.length} &nbsp;|&nbsp; Total:{" "}
-              {formatINR(summary.total)} &nbsp;|&nbsp; PTA:{" "}
-              {formatINR(summary.PTA)} &nbsp;|&nbsp; Management:{" "}
-              {formatINR(summary.Management)} &nbsp;|&nbsp; Special:{" "}
-              {formatINR(summary.Special)}
+              {receiptType !== "all" && <>Type: {receiptType} &nbsp;|&nbsp; </>}
+              Total Records: {collections.length} &nbsp;|&nbsp; Grand Total:{" "}
+              {formatINR(summary.total)}
             </p>
+            {summary.titles.length > 0 && (
+              <p>
+                {summary.titles
+                  .map((t) => `${t.title}: ${formatINR(t.amount)}`)
+                  .join("   |   ")}
+              </p>
+            )}
             <p>Printed on: {new Date().toLocaleDateString("en-IN")}</p>
           </div>
 
@@ -948,7 +1027,8 @@ const DailyFeeCollection = () => {
               }}
             >
               <span style={{ fontSize: 14, fontWeight: 700, color: C.primary }}>
-                Fee Collections — {formatDisplayDate(fromDate)} -{" "}
+                Fee Collections{receiptType !== "all" ? ` (${receiptType})` : ""} —{" "}
+                {formatDisplayDate(fromDate)} -{" "}
                 {formatDisplayDate(toDate)}
               </span>
               <div
@@ -1266,18 +1346,10 @@ const DailyFeeCollection = () => {
                   </thead>
                   <tbody>
                     {displayRows.map((c, i) => {
-                      let feeItemsArr = c.fee_items || [];
-                      if (typeof feeItemsArr === "string") {
-                        try {
-                          feeItemsArr = JSON.parse(feeItemsArr);
-                        } catch {
-                          feeItemsArr = [];
-                        }
-                      }
-                      if (!Array.isArray(feeItemsArr)) feeItemsArr = [];
+                      let feeItemsArr = getFeeItems(c);
                       const feeTypes = [
                         ...new Set(
-                          feeItemsArr.map((f) => f.type).filter(Boolean),
+                          feeItemsArr.map((f) => itemTitle(f)).filter(Boolean),
                         ),
                       ];
 
@@ -1491,7 +1563,7 @@ const DailyFeeCollection = () => {
                           fontVariantNumeric: "tabular-nums",
                         }}
                       >
-                        {formatINR(summary.total)}
+                        {formatINR(displayTotal)}
                       </td>
                       <td colSpan={4} />
                     </tr>

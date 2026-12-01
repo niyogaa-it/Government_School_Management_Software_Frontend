@@ -8,7 +8,7 @@ import Layout from "./Layout";
 const { Option } = Select;
 const COLOR = { blue:"#1e40af", blueLt:"#3b82f6", text:"#1e293b", textMid:"#475569", border:"#e2e8f0" };
 const FF = "'Segoe UI', system-ui, sans-serif"; const FS = "13.5px";
-const generateAcademicYears = () => Array.from({length:2},(_,i)=>`${2025+i}-${2026+i}`);
+const generateAcademicYears = () => Array.from({length:3},(_,i)=>`${2025+i}-${2026+i}`);
 
 const CreateGrade = () => {
   const [form] = Form.useForm();

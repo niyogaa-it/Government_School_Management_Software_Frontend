@@ -10,7 +10,7 @@ import dayjs from "dayjs";
 
 // ── Fee collection is ONLY available for Rani Lady Meyyammai HR Secondary School ──
 const RLMHSS_SHORTCODE = "RLMHSS";
-const FEE_AMOUNT = 250;  // ₹250 for HSC
+const FEE_AMOUNT = 250;  // Rs.250 for HSC
 
 const { Option } = Select;
 const PAGE_SIZE = 25;
@@ -304,13 +304,10 @@ const ApplicationHSCList = () => {
 
   const fetchApplicationhsc = async () => {
     try {
-      let response;
       const schoolId = isSuperAdmin ? (selectedSchool === "all" ? null : selectedSchool) : user?.school?.id;
-      if (schoolId) {
-        response = await axios.get(`${process.env.REACT_APP_API_URL}/applicationhsc/getApplicationhscsBySchool/${schoolId}`);
-      } else {
-        response = await axios.get(`${process.env.REACT_APP_API_URL}/applicationhsc/getAllApplicationhsc`);
-      }
+      const response = await axios.get(`${process.env.REACT_APP_API_URL}/applicationhsc/getApplicationhscList`, {
+        params: { school_id: schoolId || undefined, year: selectedYear || undefined },
+      });
       let data = (response.data.applicationhscs || []);
       if (selectedYear) data = data.filter(app => app.academicYear === selectedYear);
       const formatted = data
@@ -339,11 +336,12 @@ const ApplicationHSCList = () => {
   };
 
   const calculateProgress = (application) => {
+    if (application.progress !== undefined) return application.progress;
     const fieldsByStep = [
-      ["academicYear", "school_id", "emisNum", "aadharNumber"],
-      ["name", "gender", "grade_id", "dob", "age", "mobileNumber", "nationality", "state", "motherTongue", "community", "bloodGroup"],
+      ["academicYear", "school_id", "aadharNumber"],
+      ["name", "gender", "grade_id", "dob", "age", "mobileNumber", "previousmedium", "preferredmedium", "nationality", "state", "motherTongue", "community", "bloodGroup"],
       ["fatherName", "motherName", "fatherOccupation", "motherOccupation", "fatherIncome", "motherIncome", "address", "pincode"],
-      ["photocopyofTC", "previousmedium", "preferredmedium"],
+      ["photocopyofTC"],
       ["bankName", "branchName", "accountNumber", "ifsccode"]
     ];
     let completedSteps = 0;
@@ -719,9 +717,23 @@ const ApplicationHSCList = () => {
   };
 
   // ── Excel Download ────────────────────────────────────────────────────────
-  const handleDownloadExcel = () => {
+  // Full records are fetched only when exporting (the list itself is light)
+  const fetchFullMapForExport = async () => {
+    const sId = isSuperAdmin ? (selectedSchool === "all" ? null : selectedSchool) : user?.school?.id;
+    const url = sId
+      ? `${process.env.REACT_APP_API_URL}/applicationhsc/getApplicationhscsBySchool/${sId}`
+      : `${process.env.REACT_APP_API_URL}/applicationhsc/getAllApplicationhsc`;
+    const res = await axios.get(url);
+    const map = {};
+    (res.data.applicationhscs || []).forEach(a => { map[a.id] = a; });
+    return map;
+  };
+
+  const handleDownloadExcel = async () => {
     if (filteredApps.length === 0) { message.warning("No data to export."); return; }
-    const rows = filteredApps.map((a, i) => ({
+    const fullMap = await fetchFullMapForExport();
+    const exportApps = filteredApps.map(l => fullMap[l.id] || l);
+    const rows = exportApps.map((a, i) => ({
       "S.No": i + 1,
       "Application Number": a.applicationNumber || "",
       "School": a.School?.name || "",
@@ -1310,7 +1322,7 @@ const ApplicationHSCList = () => {
               <Descriptions.Item label="Guardian Address">{selectedApplication.guardianAddress}</Descriptions.Item>
               <Descriptions.Item label="Guardian Phone">{selectedApplication.guardianNumber}</Descriptions.Item>
               <Descriptions.Item label="Exam Year">{selectedApplication.examYear}</Descriptions.Item>
-              <Descriptions.Item label="Registration Number">{selectedApplication.registrationnumber}</Descriptions.Item>
+              <Descriptions.Item label="Registration Number">{selectedApplication.registrationNumber}</Descriptions.Item>
               <Descriptions.Item label="Tamil">{selectedApplication.tamil}</Descriptions.Item>
               <Descriptions.Item label="English">{selectedApplication.english}</Descriptions.Item>
               <Descriptions.Item label="Mathematics">{selectedApplication.maths}</Descriptions.Item>

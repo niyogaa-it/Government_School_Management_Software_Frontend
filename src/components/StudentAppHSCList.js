@@ -199,31 +199,16 @@ const StudentHSCList = () => {
     return `${years} year${years !== 1 ? "s" : ""}, ${months} month${months !== 1 ? "s" : ""}, ${days} day${days !== 1 ? "s" : ""}`;
   };
 
-  // ── Fetch list ───────────────────────────────────────────────────────────
+  // ── Fetch list (light, fast) ─────────────────────────────────────────────
   const fetchStudents = async () => {
     try {
-      let res;
       const effectiveSchoolId = isSuperAdmin
         ? selectedSchool === "all" ? null : selectedSchool
         : schoolId;
 
-      if (isSuperAdmin && selectedSchool === "all" && selectedYear) {
-        res = await axios.get(
-          `${process.env.REACT_APP_API_URL}/studenthsc/getAllStudenthscByYear/${selectedYear}`
-        );
-      } else if (effectiveSchoolId && selectedYear) {
-        res = await axios.get(
-          `${process.env.REACT_APP_API_URL}/studenthsc/getStudenthscsBySchoolAndYear/${effectiveSchoolId}/${selectedYear}`
-        );
-      } else if (effectiveSchoolId) {
-        res = await axios.get(
-          `${process.env.REACT_APP_API_URL}/studenthsc/getStudenthscsBySchool/${effectiveSchoolId}`
-        );
-      } else {
-        res = await axios.get(
-          `${process.env.REACT_APP_API_URL}/studenthsc/getAllStudenthsc`
-        );
-      }
+      const res = await axios.get(`${process.env.REACT_APP_API_URL}/studenthsc/getStudenthscList`, {
+        params: { school_id: effectiveSchoolId || undefined, year: selectedYear || undefined },
+      });
 
       const raw = res.data.studenthscs || res.data.students || [];
       const data = raw
@@ -665,9 +650,29 @@ const handlePrint = async (id) => {
 </html>`;
   };
   // ── Excel Download ────────────────────────────────────────────────────────
-  const handleDownloadExcel = () => {
+  // Full records are fetched only when exporting (list itself is light)
+  const fetchFullMapForExport = async () => {
+    const sId = isSuperAdmin ? (selectedSchool === "all" ? null : selectedSchool) : schoolId;
+    let res;
+    if (isSuperAdmin && selectedSchool === "all" && selectedYear) {
+      res = await axios.get(`${process.env.REACT_APP_API_URL}/studenthsc/getAllStudenthscByYear/${selectedYear}`);
+    } else if (sId && selectedYear) {
+      res = await axios.get(`${process.env.REACT_APP_API_URL}/studenthsc/getStudenthscsBySchoolAndYear/${sId}/${selectedYear}`);
+    } else if (sId) {
+      res = await axios.get(`${process.env.REACT_APP_API_URL}/studenthsc/getStudenthscsBySchool/${sId}`);
+    } else {
+      res = await axios.get(`${process.env.REACT_APP_API_URL}/studenthsc/getAllStudenthsc`);
+    }
+    const map = {};
+    (res.data.studenthscs || res.data.students || []).forEach(s => { map[s.id] = s; });
+    return map;
+  };
+
+  const handleDownloadExcel = async () => {
     if (filteredStudents.length === 0) { message.warning("No data to export."); return; }
-    const rows = filteredStudents.map((s, i) => ({
+    const fullMap = await fetchFullMapForExport();
+    const exportStudents = filteredStudents.map(l => fullMap[l.id] || l);
+    const rows = exportStudents.map((s, i) => ({
       "S.No": i + 1,
       "Admission Number": s.admissionNumber || "",
       "School": s.School?.name || "",
