@@ -39,7 +39,7 @@ const Accounts = () => {
                         cursor: "pointer",
                     }}
                 >
-                    Logout
+                    Logoutt
                 </button>
             </div>
         </div>
